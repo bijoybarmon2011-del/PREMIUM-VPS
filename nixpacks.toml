@@ -1,8 +1,9 @@
+
 [phases.setup]
-nixPkgs = ["python311", "python311Packages.pip", "nodejs_20", "gcc"]
+nixPkgs = ["python311", "uv", "nodejs_20", "gcc"]
 
 [phases.install]
-cmds = ["python -m pip install --no-cache-dir -r requirements.txt"]
+cmds = ["uv pip install --system --no-cache -r requirements.txt"]
 
 [start]
-cmd = "python -m gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT app:app"
+cmd = "gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT app:app"
