@@ -25,10 +25,10 @@
       <div class="card">
         <h2>📤 Upload Files</h2>
         <form method="post" action="/upload" enctype="multipart/form-data" class="row">
-          <input type="file" name="files" multiple required style="flex:1">
+          <input type="file" name="files" multiple required accept=".zip,.py,.js,.mjs,.cjs,.sh,.json,.txt,.html,.css" style="flex:1">
           <button class="btn btn-primary">Upload</button>
         </form>
-        <p class="muted" style="margin:8px 0 0">.py · .js · .sh · .html · .json · any (max 200MB)</p>
+        <p class="muted" style="margin:8px 0 0">Upload individual files or a .zip project (max 200MB upload / 500MB extracted). ZIP projects are extracted automatically.</p>
       </div>
 
       <div class="card">
@@ -36,13 +36,13 @@
         <ul style="list-style:none;padding:0;margin:0;max-height:260px;overflow:auto">
           {% for f in files %}
           <li style="display:flex;justify-content:space-between;align-items:center;padding:9px 10px;border-bottom:1px solid var(--border);font-size:13px">
-            <span>📄 {{f}}</span>
+            <span style="overflow-wrap:anywhere">📄 {{f}}</span>
             <span class="row" style="gap:6px">
-              <a href="/file/view/{{f}}" target="_blank"><button class="btn btn-ghost btn-sm" type="button">View</button></a>
+              <a href="{{ url_for('file_view', name=f) }}" target="_blank"><button class="btn btn-ghost btn-sm" type="button">View</button></a>
               {% if f.endswith('.py') or f.endswith('.js') or f.endswith('.mjs') or f.endswith('.sh') %}
-              <button class="btn btn-ok btn-sm" onclick="startFile('{{f}}')">▶ Start</button>
+              <button class="btn btn-ok btn-sm" onclick='startFile({{ f|tojson }})'>▶ Start</button>
               {% endif %}
-              <form class="inline" method="post" action="/file/delete/{{f}}" onsubmit="return confirm('Delete {{f}}?')">
+              <form class="inline" method="post" action="{{ url_for('file_delete', name=f) }}" onsubmit="return confirm('Delete {{f}}?')">
                 <button class="btn btn-danger btn-sm">×</button>
               </form>
             </span>
@@ -56,10 +56,10 @@
       <div class="card">
         <h2>📦 Install Module</h2>
         <form class="row" onsubmit="return doInstall(event)">
-          <input id="cmd" placeholder="pip install requests" style="flex:1" required>
+          <input id="cmd" placeholder="pip install requests  |  npm install axios" style="flex:1" required>
           <button class="btn btn-primary">Install</button>
         </form>
-        <p class="muted" style="margin:8px 0 8px">Allowed: <code>pip install &lt;mod&gt;</code> or <code>npm install &lt;mod&gt;</code></p>
+        <p class="muted" style="margin:8px 0 8px">Python: <code>pip install &lt;package&gt;</code> (per-user virtualenv) · Node.js: <code>npm install &lt;package&gt;</code></p>
         <div id="installLogs" style="background:#04060d;color:#9fd3ff;font-family:'JetBrains Mono',monospace;font-size:12px;padding:12px;border-radius:10px;height:140px;overflow:auto;white-space:pre-wrap;border:1px solid var(--border)"></div>
       </div>
     </div>

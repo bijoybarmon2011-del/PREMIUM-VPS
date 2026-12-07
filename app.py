@@ -2,9 +2,9 @@
 Pro VPS Panel - BIJOY PRIVATE WEB HOSTING 
 Owner: @OWNER_BIJOY
 """
-import os, json, time, uuid, shutil, subprocess, threading, signal, secrets
+import os, sys, json, time, uuid, shutil, subprocess, threading, signal, secrets, shlex, zipfile, stat
 from collections import deque
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from functools import wraps
 from flask import (
     Flask, request, redirect, url_for, session,
@@ -71,53 +71,185 @@ def user_dir(username):
     d.mkdir(parents=True, exist_ok=True)
     return d
 
+# ---------- safe paths / project files ----------
+MAX_ZIP_FILES = 2000
+MAX_ZIP_UNPACKED = 500 * 1024 * 1024  # 500 MB expanded size
+
+
+def safe_project_path(root, raw_name):
+    """Resolve a user project path without allowing traversal outside its folder."""
+    raw_name = str(raw_name or "").replace("\\", "/")
+    rel = PurePosixPath(raw_name)
+    if not raw_name or rel.is_absolute() or any(part in ("", ".", "..") for part in rel.parts):
+        raise ValueError("Invalid file path")
+    if rel.parts and ":" in rel.parts[0]:
+        raise ValueError("Invalid file path")
+    root = Path(root).resolve()
+    target = root.joinpath(*rel.parts).resolve()
+    if target != root and root not in target.parents:
+        raise ValueError("Invalid file path")
+    return target
+
+
+def list_project_files(udir):
+    found = []
+    for path in Path(udir).rglob("*"):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(udir)
+        if any(part in (".venv", "node_modules", "__pycache__") for part in rel.parts):
+            continue
+        found.append(rel.as_posix())
+    return sorted(found)
+
+
+def extract_project_zip(upload, udir):
+    """Extract ZIP files safely; reject traversal, symlinks and ZIP bombs."""
+    count = 0
+    expanded = 0
+    try:
+        with zipfile.ZipFile(upload.stream) as archive:
+            members = archive.infolist()
+            if len(members) > MAX_ZIP_FILES:
+                return False, f"ZIP has too many entries (limit {MAX_ZIP_FILES})"
+            for info in members:
+                if info.is_dir():
+                    continue
+                mode = (info.external_attr >> 16) & 0xFFFF
+                if stat.S_ISLNK(mode):
+                    return False, "ZIP symlinks are not allowed"
+                try:
+                    target = safe_project_path(udir, info.filename)
+                except ValueError:
+                    return False, f"Unsafe ZIP path: {info.filename}"
+                expanded += info.file_size
+                count += 1
+                if expanded > MAX_ZIP_UNPACKED:
+                    return False, "ZIP expanded size exceeds 500 MB limit"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(info, "r") as src, target.open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+        if count == 0:
+            return False, "ZIP archive contains no files"
+        return True, f"Extracted {count} files successfully"
+    except zipfile.BadZipFile:
+        return False, "Invalid or damaged ZIP file"
+    except Exception as exc:
+        return False, f"ZIP extraction failed: {exc}"
+
+
+# ---------- Python environment / package installer ----------
+def user_python(udir):
+    """Create and return a dedicated Python environment for this user's project."""
+    env_dir = Path(udir) / ".venv"
+    py = env_dir / "bin" / "python"
+    if not py.exists():
+        uv = shutil.which("uv")
+        if uv:
+            result = subprocess.run([uv, "venv", "--python", sys.executable, str(env_dir)],
+                                    cwd=str(udir), capture_output=True, text=True, timeout=120)
+            if result.returncode != 0:
+                raise RuntimeError(result.stderr or result.stdout or "Could not create Python environment")
+        else:
+            result = subprocess.run([sys.executable, "-m", "venv", str(env_dir)],
+                                    cwd=str(udir), capture_output=True, text=True, timeout=120)
+            if result.returncode != 0:
+                raise RuntimeError(result.stderr or result.stdout or "Could not create Python environment")
+    if not py.exists():
+        raise RuntimeError("Python environment was not created")
+    return str(py)
+
+
+def pip_command(python, args):
+    uv = shutil.which("uv")
+    if uv:
+        return [uv, "pip", "install", "--python", python] + list(args)
+    return [python, "-m", "pip", "install"] + list(args)
+
+
+def install_python_requirements(username, logs=None, project_dir=None):
+    udir = user_dir(username)
+    project_dir = Path(project_dir or udir)
+    req = project_dir / "requirements.txt"
+    if not req.is_file():
+        return True, "No requirements.txt found"
+    py = user_python(udir)
+    output = subprocess.run(pip_command(py, ["-r", str(req)]), cwd=str(project_dir),
+                            capture_output=True, text=True, timeout=600)
+    if logs is not None:
+        for line in (output.stdout + "\n" + output.stderr).splitlines():
+            if line.strip():
+                logs.append("[dependencies] " + line)
+    if output.returncode:
+        return False, output.stderr or output.stdout or "Python dependency installation failed"
+    return True, "Python dependencies installed"
+
+
 # ---------- process manager ----------
 PROCS = {}
+
 
 def _reader(username, proc):
     buf = PROCS[username]["logs"]
     try:
         for line in iter(proc.stdout.readline, b""):
-            try:
-                txt = line.decode("utf-8", errors="replace").rstrip()
-            except Exception:
-                txt = str(line)
+            txt = line.decode("utf-8", errors="replace").rstrip()
             buf.append(f"[{time.strftime('%H:%M:%S')}] {txt}")
     except Exception as e:
         buf.append(f"[reader-error] {e}")
     finally:
         buf.append(f"[exit] process ended with code {proc.poll()}")
 
+
 def start_process(username, filename):
     stop_process(username)
     udir = user_dir(username)
-    fpath = udir / filename
-    if not fpath.exists():
+    try:
+        fpath = safe_project_path(udir, filename)
+    except ValueError as exc:
+        return False, str(exc)
+    if not fpath.is_file():
         return False, "File not found"
     ext = fpath.suffix.lower()
+    logs = deque(maxlen=2000)
     if ext == ".py":
-        cmd = ["python", "-u", str(fpath)]
+        try:
+            py = user_python(udir)
+            ok, msg = install_python_requirements(username, logs, fpath.parent)
+            if not ok:
+                INSTALL_LOGS.setdefault(username, deque(maxlen=1000)).append("[dependency-error] " + str(msg))
+                return False, "Dependency installation failed: " + str(msg)[-1200:]
+            cmd = [py, "-u", str(fpath)]
+        except Exception as exc:
+            return False, f"Python setup failed: {exc}"
     elif ext in (".js", ".mjs", ".cjs"):
-        cmd = ["node", str(fpath)]
+        if not shutil.which("node"):
+            return False, "Node.js runtime is not installed on this Railway service"
+        if (udir / "package.json").is_file() and not (udir / "node_modules").exists():
+            npm = shutil.which("npm")
+            if npm:
+                dep = subprocess.run([npm, "install"], cwd=str(udir), capture_output=True,
+                                     text=True, timeout=600)
+                logs.extend(("[npm] " + x for x in (dep.stdout + "\n" + dep.stderr).splitlines() if x.strip()))
+                if dep.returncode:
+                    return False, "npm dependency installation failed: " + (dep.stderr or dep.stdout)[-1200:]
+        cmd = [shutil.which("node"), str(fpath)]
     elif ext == ".sh":
         cmd = ["bash", str(fpath)]
     else:
-        return False, f"Unsupported file type: {ext}"
+        return False, f"Unsupported entry file type: {ext}"
     try:
-        proc = subprocess.Popen(
-            cmd, cwd=str(udir),
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            bufsize=1,
-        )
+        proc = subprocess.Popen(cmd, cwd=str(fpath.parent), stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, bufsize=1)
     except FileNotFoundError as e:
         return False, f"Runtime not installed: {e}"
-    logs = deque(maxlen=2000)
     logs.append(f"[start] {' '.join(cmd)}")
     PROCS[username] = {"proc": proc, "logs": logs, "file": filename}
     t = threading.Thread(target=_reader, args=(username, proc), daemon=True)
     t.start()
     PROCS[username]["thread"] = t
     return True, "started"
+
 
 def stop_process(username):
     info = PROCS.get(username)
@@ -136,9 +268,11 @@ def stop_process(username):
         info["logs"].append("[stop] process terminated")
     return True
 
+
 def is_running(username):
     info = PROCS.get(username)
     return bool(info and info["proc"].poll() is None)
+
 
 def get_logs(username):
     info = PROCS.get(username)
@@ -146,30 +280,47 @@ def get_logs(username):
         return []
     return list(info["logs"])
 
+
 # ---------- install module ----------
 INSTALL_LOGS = {}
 
+
 def run_install(username, command):
-    parts = command.strip().split()
-    if not parts:
-        return False, "empty command"
-    if parts[0] not in ("pip", "pip3", "npm"):
-        return False, "Only 'pip install <pkg>' or 'npm install <pkg>' allowed"
-    if len(parts) < 3 or parts[1] != "install":
-        return False, "Format: pip install <module>  OR  npm install <module>"
-    if any(c in command for c in [";", "&", "|", "`", "$(", ">"]):
-        return False, "Invalid characters"
+    try:
+        parts = shlex.split(command)
+    except ValueError as exc:
+        return False, f"Invalid command: {exc}"
+    if len(parts) < 2 or parts[1] != "install" or parts[0] not in ("pip", "pip3", "npm"):
+        return False, "Use: pip install <package> OR npm install <package>"
+    if parts[0] in ("pip", "pip3") and len(parts) < 3:
+        return False, "Python package name or -r requirements.txt is required"
+    if parts[0] == "npm" and len(parts) == 2 and not (user_dir(username) / "package.json").is_file():
+        return False, "No package.json found; provide a package name"
     logs = INSTALL_LOGS.setdefault(username, deque(maxlen=1000))
     logs.append(f"[install] $ {command}")
-    cwd = str(user_dir(username))
+    cwd = user_dir(username)
+
     def worker():
         try:
-            p = subprocess.Popen(parts, cwd=cwd,
-                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if parts[0] in ("pip", "pip3"):
+                py = user_python(cwd)
+                args = parts[2:]
+                # Keep package installation inside this user's dedicated environment.
+                argv = pip_command(py, args)
+            else:
+                npm = shutil.which("npm")
+                if not npm:
+                    logs.append("[install-error] npm is not installed on this Railway service")
+                    return
+                argv = [npm, "install"] + parts[2:]
+            p = subprocess.Popen(argv, cwd=str(cwd), stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT)
             for line in iter(p.stdout.readline, b""):
                 logs.append(line.decode("utf-8", errors="replace").rstrip())
-            p.wait()
-            logs.append(f"[install] finished with code {p.returncode}")
+            code = p.wait()
+            logs.append(f"[install] finished with code {code}")
+        except subprocess.TimeoutExpired:
+            logs.append("[install-error] Installation timed out")
         except Exception as e:
             logs.append(f"[install-error] {e}")
     threading.Thread(target=worker, daemon=True).start()
@@ -377,7 +528,7 @@ def user_dashboard():
     users = load_users()
     info = users.get(u, {})
     udir = user_dir(u)
-    files = sorted([f.name for f in udir.iterdir() if f.is_file()])
+    files = list_project_files(udir)
     return render_template("user.html",
         username=u, info=info, files=files,
         running=is_running(u),
@@ -395,34 +546,47 @@ def upload():
     for f in files:
         if not f or not f.filename:
             continue
-        name = secure_filename(f.filename)
-        if not name:
+        original = f.filename
+        if original.lower().endswith(".zip"):
+            ok, msg = extract_project_zip(f, udir)
+            INSTALL_LOGS.setdefault(u, deque(maxlen=1000)).append("[upload] " + msg)
+            if not ok:
+                return msg, 400
             continue
-        f.save(udir / name)
+        name = secure_filename(Path(original).name)
+        if name:
+            f.save(udir / name)
     return redirect(url_for("user_dashboard"))
 
-@app.route("/file/delete/<name>", methods=["POST"])
+@app.route("/file/delete/<path:name>", methods=["POST"])
 @require_user
 def file_delete(name):
     u = current_user()
-    name = secure_filename(name)
-    p = user_dir(u) / name
+    try:
+        p = safe_project_path(user_dir(u), name)
+    except ValueError:
+        abort(400)
     if p.exists() and p.is_file():
         p.unlink()
     return redirect(url_for("user_dashboard"))
 
-@app.route("/file/view/<name>")
+@app.route("/file/view/<path:name>")
 @require_user
 def file_view(name):
     u = current_user()
-    name = secure_filename(name)
-    return send_from_directory(user_dir(u), name, as_attachment=False)
+    try:
+        p = safe_project_path(user_dir(u), name)
+    except ValueError:
+        abort(400)
+    if not p.is_file():
+        abort(404)
+    return send_from_directory(str(p.parent), p.name, as_attachment=False)
 
 @app.route("/server/start", methods=["POST"])
 @require_user
 def server_start():
     u = current_user()
-    fname = secure_filename(request.form.get("file", ""))
+    fname = request.form.get("file", "").strip()
     ok, msg = start_process(u, fname)
     return jsonify({"ok": ok, "msg": msg})
 
@@ -438,7 +602,7 @@ def server_stop():
 def server_restart():
     u = current_user()
     info = PROCS.get(u)
-    fname = info["file"] if info else secure_filename(request.form.get("file", ""))
+    fname = info["file"] if info else request.form.get("file", "").strip()
     if not fname:
         return jsonify({"ok": False, "msg": "no file"})
     stop_process(u)

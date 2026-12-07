@@ -23,17 +23,22 @@ Ek chhota web-based VPS jaisa panel — Railway pe deploy hota hai. Owner users 
 - Expiry hone par user auto-delete + uska process auto-stop
 
 **User:**
-- Multiple files ek saath upload (200MB tak)
-- `.py` / `.js` / `.sh` files ko Start / Stop / Restart
+- Multiple files ek saath upload (200MB tak), including `.zip` project archives
+- ZIP archive safe extraction (path traversal / symlink blocking; 500MB expanded-size cap)
+- Nested project folders ke `.py` / `.js` / `.sh` entry files ko Start / Stop / Restart
+- Python projects ke liye per-user virtual environment; `requirements.txt` startup par auto-install
+- Node.js projects ke liye `package.json` dependencies startup par auto-install
 - Real-time logs (auto-refresh)
-- Modules install: `pip install <module>` ya `npm install <module>`
+- Modules install: `pip install <package>` ya `npm install <package>`; Python packages per-user `.venv` me install hote hain
 - File view aur delete
 
 ## Notes
 
 - Railway ke ephemeral filesystem ki wajah se redeploy hone par uploaded files / users.json reset ho sakte hain. Persist karne ke liye Railway Volume mount karo `/app/vps-panel/data` aur `/app/vps-panel/user_files` pe.
 - `SECRET_KEY` env var set karo production me (warna har restart pe sessions reset ho jate hain).
-- Sirf `pip install` / `npm install` commands allowed hain (security).
+- Installer shell command execute nahi karta; sirf `pip install ...` / `npm install ...` package-manager operations chalay.
+- Railway container-e OS-level package manager, system service, privileged/root VPS feature guarantee kora jay na.
+- Uploaded bot code user-er own responsibility. Ei panel same Railway container-e user code chalay; untrusted public users-er jonno production-grade isolation/sandbox nei. Public multi-user hosting-er age prottek user-er jonno alada container/worker isolation add korte hobe.
 
 ## Local run
 
