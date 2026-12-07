@@ -3,7 +3,10 @@
 nixPkgs = ["python311", "uv", "nodejs_20", "gcc"]
 
 [phases.install]
-cmds = ["uv pip install --system --no-cache -r requirements.txt"]
+cmds = [
+  "uv venv --python 3.11 .venv",
+  "uv pip install --python .venv/bin/python --no-cache -r requirements.txt"
+]
 
 [start]
-cmd = "gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT app:app"
+cmd = ".venv/bin/gunicorn --workers 1 --threads 8 --bind 0.0.0.0:$PORT app:app"
