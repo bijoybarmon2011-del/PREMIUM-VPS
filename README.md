@@ -1,50 +1,39 @@
-# Mini VPS Panel (Railway)
+# BIJOY VPS Hosting — Project Edition
 
-Ek chhota web-based VPS jaisa panel — Railway pe deploy hota hai. Owner users banata hai, har user apni Python / Node / Shell files upload, run, restart, stop kar sakta hai, modules install kar sakta hai, aur real-time logs dekh sakta hai.
+Railway-ready Flask dashboard. Each account can create multiple independent projects.
+Each project has its own directory, Python virtual environment, package install logs,
+runtime process, and real-time logs.
 
-## Owner credentials
-- Username: `adminbijoy`
-- Password: `bijoy2011`
+## Deploy
+- Build: Nixpacks
+- Start: `gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT app:app`
+- Keep one Gunicorn worker: the process registry is in memory and child processes
+  are managed by that worker.
+- Set `SECRET_KEY` to a long random value.
+- Set `OWNER_USER` and `OWNER_PASS` in Railway Variables before exposing the panel.
+  Defaults are for first-time development only and should be changed immediately.
 
-## Deploy on Railway
+## Use
+1. Sign in and create a project from the dashboard.
+2. Open the project and upload files or a ZIP archive.
+3. ZIP files are safely checked and extracted into that project's folder.
+4. Start the project's `main.py`, `bot.py`, `.js`, `.mjs`, `.cjs`, or `.sh` entry file.
+5. Install Python packages with `pip install package-name`. They go into that
+   project's private `.venv`. Node packages are installed in that project's folder.
+6. Use that project's own Start / Stop / Restart and Logs controls.
 
-1. Is `vps-panel/` folder ko ek naye GitHub repo ki **root** me push karo.
-2. Railway → New Project → Deploy from GitHub repo → repo select karo.
-3. Railway automatically `nixpacks.toml` se Python 3.11 + Node 20 install karega aur `Procfile` se gunicorn start karega.
-4. Settings → Networking → **Generate Domain**.
-5. Domain pe jao, `@OWNER_BIJOY` se login karo.
-
-## Features
-
-**Owner:**
-- Naye users banao (username, password, expiry hours)
-- Har user ka **auto-login link** milta hai (share karne ke liye)
-- Users ko extend / delete karo
-- Expiry hone par user auto-delete + uska process auto-stop
-
-**User:**
-- Multiple files ek saath upload (200MB tak), including `.zip` project archives
-- ZIP archive safe extraction (path traversal / symlink blocking; 500MB expanded-size cap)
-- Nested project folders ke `.py` / `.js` / `.sh` entry files ko Start / Stop / Restart
-- Python projects ke liye per-user virtual environment; `requirements.txt` startup par auto-install
-- Node.js projects ke liye `package.json` dependencies startup par auto-install
-- Real-time logs (auto-refresh)
-- Modules install: `pip install <package>` ya `npm install <package>`; Python packages per-user `.venv` me install hote hain
-- File view aur delete
-
-## Notes
-
-- Railway ke ephemeral filesystem ki wajah se redeploy hone par uploaded files / users.json reset ho sakte hain. Persist karne ke liye Railway Volume mount karo `/app/vps-panel/data` aur `/app/vps-panel/user_files` pe.
-- `SECRET_KEY` env var set karo production me (warna har restart pe sessions reset ho jate hain).
-- Installer shell command execute nahi karta; sirf `pip install ...` / `npm install ...` package-manager operations chalay.
-- Railway container-e OS-level package manager, system service, privileged/root VPS feature guarantee kora jay na.
-- Uploaded bot code user-er own responsibility. Ei panel same Railway container-e user code chalay; untrusted public users-er jonno production-grade isolation/sandbox nei. Public multi-user hosting-er age prottek user-er jonno alada container/worker isolation add korte hobe.
-
-## Local run
-
-```bash
-cd vps-panel
-pip install -r requirements.txt
-python app.py
-# open http://localhost:5000
-```
+## Important limits
+- Projects are logically separated by directories and virtual environments, not
+  by OS-level security sandboxes. Do not offer execution to untrusted users on a
+  public instance. Uploaded code can execute with the same operating-system
+  permissions as the dashboard process.
+- Railway is a container platform, not a dedicated VPS. CPU, RAM, storage, network,
+  build/runtime availability, and plan limits apply. Too many or resource-heavy
+  bots can still exhaust the service.
+- Child processes run only while the Railway service instance is alive. Deployments,
+  restarts, crashes, or instance replacement stop them. Persistent storage is needed
+  for files that must survive redeployments.
+- Some Python packages require system libraries or OS packages not present in the
+  Railway image. Those packages cannot be guaranteed to install.
+- The process registry and logs are in memory; a service restart clears process
+  status/log history. Use a single Gunicorn worker as configured.

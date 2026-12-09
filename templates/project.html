@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}{{project}} — BIJOY VPS{% endblock %}
+{% block body %}
+<div class="wrap">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+    <div><p><a href="/dashboard">← All Projects</a></p><h1>📦 {{project}}</h1>
+      {% if running %}<span class="badge badge-on">● RUNNING</span> {{running_file}}
+      {% else %}<span class="badge badge-off">○ STOPPED</span>{% endif %}
+    </div>
+    <form method="post" action="/project/{{project}}/delete" onsubmit="return confirm('Delete this entire project and its files?')">
+      <button class="btn btn-danger">Delete Project</button>
+    </form>
+  </div>
+  <div class="card">
+    <h2>📤 Upload Project Files / ZIP</h2>
+    <form method="post" action="/project/{{project}}/upload" enctype="multipart/form-data" class="row">
+      <input type="file" name="files" multiple required>
+      <button class="btn btn-primary">Upload / Extract ZIP</button>
+    </form>
+    <p class="muted">Upload a ZIP archive or multiple files. ZIP contents are extracted into this project.</p>
+  </div>
+  <div class="card">
+    <h2>📁 Project Files</h2>
+    {% if not files %}<p class="muted">No files uploaded yet.</p>{% endif %}
+    {% for f in files %}
+    <div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
+      <span>📄 {{f}}</span>
+      <span class="row">
+        {% if f.endswith('.py') or f.endswith('.js') or f.endswith('.mjs') or f.endswith('.cjs') or f.endswith('.sh') %}
+        <button class="btn btn-ok btn-sm" onclick='startFile({{f|tojson}})'>▶ Start</button>
+        {% endif %}
+        <form method="post" action="/project/{{project}}/delete-file" class="inline" onsubmit="return confirm('Delete this file?')">
+          <input type="hidden" name="file" value="{{f}}">
+          <button class="btn btn-danger btn-sm">×</button>
+        </form>
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="card">
+    <h2>📦 Install Packages in This Project</h2>
+    <form class="row" onsubmit="return doInstall(event)">
+      <input id="cmd" placeholder="pip install python-telegram-bot" required>
+      <button class="btn btn-primary">Install</button>
+    </form>
+    <p class="muted">Python packages are installed into this project's private .venv. Node packages are local to this project.</p>
+    <pre id="installLogs" style="height:130px;overflow:auto;white-space:pre-wrap"></pre>
+  </div>
+  <div class="card">
+    <h2>⚙️ Controls</h2>
+    <div class="row">
+      <button class="btn btn-warn" onclick="restart()">🔄 Restart</button>
+      <button class="btn btn-danger" onclick="stop()">⏹ Stop</button>
+    </div>
+  </div>
+  <div class="card">
+    <h2>📜 This Project's Real-time Logs</h2>
+    <pre id="logs" style="height:300px;overflow:auto;white-space:pre-wrap;background:#04060d;color:#a6f3a6;padding:12px;border-radius:10px">Loading...</pre>
+  </div>
+</div>
+<script>
+const base='/project/{{project}}';
+async function send(path,body){const r=await fetch(base+path,{method:'POST',body:body||new FormData()});return r.json();}
+async function startFile(f){const fd=new FormData();fd.append('file',f);const j=await send('/start',fd);if(!j.ok)alert(j.msg);tick();}
+async function restart(){const j=await send('/restart');if(!j.ok)alert(j.msg);tick();}
+async function stop(){await send('/stop');tick();}
+async function doInstall(e){e.preventDefault();const fd=new FormData();fd.append('command',document.getElementById('cmd').value);const j=await send('/install',fd);if(!j.ok)alert(j.msg);tick();return false;}
+async function tick(){try{const r=await fetch(base+'/logs');const j=await r.json();const b=document.getElementById('logs');b.textContent=j.logs.join('\n')||'Waiting for output...';b.scrollTop=b.scrollHeight;document.getElementById('installLogs').textContent=j.install.join('\n');}catch(e){}}
+setInterval(tick,1500);tick();
+</script>
+{% endblock %}

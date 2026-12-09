@@ -1,119 +1,28 @@
 {% extends "base.html" %}
-{% block title %}{{username}}'s VPS — BIJOYㅤ✘ㅤVIP{% endblock %}
+{% block title %}{{username}}'s Projects — BIJOY VPS{% endblock %}
 {% block body %}
 <div class="wrap">
-  <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;margin-bottom:20px">
-    <div style="display:flex;align-items:center;gap:14px">
-      <div style="width:48px;height:48px;border-radius:12px;background:var(--grad2);display:grid;place-items:center;font-size:22px">🖥️</div>
-      <div>
-        <h1 style="font-size:22px;margin:0">{{username}}'s VPS</h1>
-        <p class="muted" style="margin:0">
-          {% if running %}<span class="badge badge-on">● RUNNING</span> {{running_file}}{% else %}<span class="badge badge-off">○ STOPPED</span>{% endif %}
-        </p>
-      </div>
-    </div>
-    {% if expires_at %}
-    <div class="card" style="padding:10px 16px;margin:0">
-      <span class="muted" style="font-size:12px">Expires in</span>
-      <div style="font-weight:700;color:#fbbf24">{{ ((expires_at-now)/3600)|round(1) }} hours</div>
-    </div>
-    {% endif %}
+  <div class="card">
+    <h1>🖥️ {{username}}'s VPS Projects</h1>
+    <p class="muted">Every project has its own files, packages, process and logs.</p>
+    <form method="post" action="/project/create" class="row">
+      <input name="name" placeholder="New project name (e.g. my-telegram-bot)" required>
+      <button class="btn btn-primary">＋ Create Project</button>
+    </form>
   </div>
-
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:18px">
-    <div>
-      <div class="card">
-        <h2>📤 Upload Files</h2>
-        <form method="post" action="/upload" enctype="multipart/form-data" class="row">
-          <input type="file" name="files" multiple required accept=".zip,.py,.js,.mjs,.cjs,.sh,.json,.txt,.html,.css" style="flex:1">
-          <button class="btn btn-primary">Upload</button>
-        </form>
-        <p class="muted" style="margin:8px 0 0">Upload individual files or a .zip project (max 200MB upload / 500MB extracted). ZIP projects are extracted automatically.</p>
+  <div class="card">
+    <h2>📁 Your Projects ({{projects|length}})</h2>
+    {% if not projects %}<p class="muted">No projects yet. Create one above.</p>{% endif %}
+    {% for p in projects %}
+    <div class="row" style="justify-content:space-between;padding:13px 0;border-bottom:1px solid var(--border)">
+      <div>
+        <b>📦 {{p.name}}</b><br>
+        {% if p.running %}<span class="badge badge-on">● RUNNING</span> <small>{{p.file}}</small>
+        {% else %}<span class="badge badge-off">○ STOPPED</span>{% endif %}
       </div>
-
-      <div class="card">
-        <h2>📁 Files ({{files|length}})</h2>
-        <ul style="list-style:none;padding:0;margin:0;max-height:260px;overflow:auto">
-          {% for f in files %}
-          <li style="display:flex;justify-content:space-between;align-items:center;padding:9px 10px;border-bottom:1px solid var(--border);font-size:13px">
-            <span style="overflow-wrap:anywhere">📄 {{f}}</span>
-            <span class="row" style="gap:6px">
-              <a href="{{ url_for('file_view', name=f) }}" target="_blank"><button class="btn btn-ghost btn-sm" type="button">View</button></a>
-              {% if f.endswith('.py') or f.endswith('.js') or f.endswith('.mjs') or f.endswith('.sh') %}
-              <button class="btn btn-ok btn-sm" onclick='startFile({{ f|tojson }})'>▶ Start</button>
-              {% endif %}
-              <form class="inline" method="post" action="{{ url_for('file_delete', name=f) }}" onsubmit="return confirm('Delete {{f}}?')">
-                <button class="btn btn-danger btn-sm">×</button>
-              </form>
-            </span>
-          </li>
-          {% else %}
-          <li class="muted" style="padding:14px;text-align:center">No files yet. Upload one above.</li>
-          {% endfor %}
-        </ul>
-      </div>
-
-      <div class="card">
-        <h2>📦 Install Module</h2>
-        <form class="row" onsubmit="return doInstall(event)">
-          <input id="cmd" placeholder="pip install requests  |  npm install axios" style="flex:1" required>
-          <button class="btn btn-primary">Install</button>
-        </form>
-        <p class="muted" style="margin:8px 0 8px">Python: <code>pip install &lt;package&gt;</code> (per-user virtualenv) · Node.js: <code>npm install &lt;package&gt;</code></p>
-        <div id="installLogs" style="background:#04060d;color:#9fd3ff;font-family:'JetBrains Mono',monospace;font-size:12px;padding:12px;border-radius:10px;height:140px;overflow:auto;white-space:pre-wrap;border:1px solid var(--border)"></div>
-      </div>
+      <a class="btn btn-primary btn-sm" href="/project/{{p.name}}">Open Project →</a>
     </div>
-
-    <div>
-      <div class="card">
-        <h2>⚙️ Server Controls</h2>
-        <div class="row">
-          <button class="btn btn-warn" onclick="restart()">🔄 Restart</button>
-          <button class="btn btn-danger" onclick="stop()">⏹ Stop</button>
-          <button class="btn btn-ghost" onclick="delServer()">🗑 Clear</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2>📜 Real-time Logs</h2>
-        <div id="logs" style="background:#04060d;color:#a6f3a6;font-family:'JetBrains Mono',monospace;font-size:12px;padding:14px;border-radius:10px;height:420px;overflow:auto;white-space:pre-wrap;border:1px solid var(--border)">Waiting for output...</div>
-      </div>
-    </div>
+    {% endfor %}
   </div>
 </div>
-<style>@media(max-width:820px){.wrap>div:last-child{grid-template-columns:1fr!important}}</style>
-<script>
-async function post(url, body){
-  const r = await fetch(url,{method:'POST',body: body || new FormData()});
-  return r.json();
-}
-async function startFile(f){
-  const fd=new FormData(); fd.append('file',f);
-  const r=await post('/server/start',fd);
-  if(!r.ok) alert(r.msg);
-  setTimeout(()=>location.reload(),600);
-}
-async function restart(){ const r=await post('/server/restart'); if(!r.ok) alert(r.msg||'no file running'); }
-async function stop(){ await post('/server/stop'); }
-async function delServer(){ if(confirm('Stop and clear process?')) await post('/server/delete'); }
-async function doInstall(e){
-  e.preventDefault();
-  const fd=new FormData(); fd.append('command',document.getElementById('cmd').value);
-  const r=await post('/install',fd);
-  if(!r.ok) alert(r.msg);
-  return false;
-}
-const logBox=document.getElementById('logs'), instBox=document.getElementById('installLogs');
-async function tick(){
-  try{
-    const r=await fetch('/logs'); const j=await r.json();
-    const atBottom = logBox.scrollTop + logBox.clientHeight >= logBox.scrollHeight - 30;
-    logBox.textContent = j.logs.length ? j.logs.join('\n') : 'Waiting for output...';
-    if(atBottom) logBox.scrollTop = logBox.scrollHeight;
-    instBox.textContent = j.install.join('\n');
-    instBox.scrollTop = instBox.scrollHeight;
-  }catch(e){}
-}
-setInterval(tick,1200); tick();
-</script>
 {% endblock %}
