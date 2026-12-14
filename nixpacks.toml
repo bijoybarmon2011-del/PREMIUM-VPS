@@ -1,10 +1,18 @@
-# BIJOY VPS runtime toolchain. These are build-time image packages, not per-user apt installs.
 [phases.setup]
 nixPkgs = [
-  "python311", "nodejs_20", "php", "composer",
-  "ruby", "bundler", "go", "jdk21",
-  "rustc", "cargo", "gcc", "gnumake", "pkg-config",
-  "openssl", "zlib", "libffi"
+  "python311",
+  "nodejs_20",
+  "php",
+  "ruby",
+  "go",
+  "rustc",
+  "cargo",
+  "gcc",
+  "gnumake",
+  "pkg-config",
+  "openssl",
+  "zlib",
+  "libffi"
 ]
 
 [phases.install]
