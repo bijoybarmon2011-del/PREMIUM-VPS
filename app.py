@@ -2,7 +2,7 @@
 BIJOY VPS Hosting - isolated per-project process manager.
 Each user's projects have separate files, virtualenvs, logs and processes.
 """
-import os, json, time, shutil, subprocess, threading, secrets, zipfile, re, sys
+import os, json, time, shutil, subprocess, threading, secrets, zipfile, re, sys, hashlib
 from collections import deque
 from pathlib import Path
 from functools import wraps
@@ -93,30 +93,166 @@ def _reader(key, proc, logs):
     except Exception as e: logs.append(f"[reader-error] {e}")
     finally: logs.append(f"[exit] process ended with code {proc.poll()}")
 
+
+def resolve_project_file(pdir, filename):
+    rel = Path((filename or "").replace("\\", "/"))
+    if rel.is_absolute() or ".." in rel.parts:
+        return None
+    target = (pdir / rel).resolve()
+    if pdir.resolve() not in target.parents or not target.is_file():
+        return None
+    return target
+
+def _run_setup_command(cmd, cwd, logs, label, timeout=900):
+    logs.append(f"[{label}] {' '.join(map(str, cmd))}")
+    try:
+        cp = subprocess.Popen(cmd, cwd=str(cwd), stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True, bufsize=1)
+        for line in iter(cp.stdout.readline, ""):
+            logs.append(line.rstrip())
+        code = cp.wait(timeout=timeout)
+        logs.append(f"[{label}] finished with code {code}")
+        return code == 0
+    except subprocess.TimeoutExpired:
+        try: cp.kill()
+        except Exception: pass
+        logs.append(f"[{label}-error] timed out after {timeout} seconds")
+        return False
+    except Exception as e:
+        logs.append(f"[{label}-error] {e}")
+        return False
+
+def _manifest_install(cmd, pdir, logs, label):
+    return _run_setup_command(cmd, pdir, logs, label, timeout=1800)
+
+def prepare_project_dependencies(pdir, logs):
+    """Install project-local dependencies from common ecosystem manifests."""
+    # Python: each project gets its own virtual environment.
+    req = pdir / "requirements.txt"
+    pyproject = pdir / "pyproject.toml"
+    venv = pdir / ".venv"
+    py = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    if req.is_file() or pyproject.is_file():
+        source = req if req.is_file() else pyproject
+        try: digest = hashlib.sha256(source.read_bytes()).hexdigest()
+        except OSError as e:
+            logs.append(f"[python-error] {e}"); return False, "Cannot read Python dependency manifest"
+        marker = venv / ".python-deps.sha256"
+        if not py.exists():
+            if not _run_setup_command([sys.executable, "-m", "venv", str(venv)], pdir, logs, "venv"):
+                return False, "Could not create Python virtual environment"
+        if not marker.exists() or marker.read_text(errors="ignore").strip() != digest:
+            if not _run_setup_command([str(py), "-m", "pip", "install", "--upgrade", "pip"], pdir, logs, "pip-upgrade"):
+                return False, "Could not update pip"
+            if req.is_file(): cmd = [str(py), "-m", "pip", "install", "-r", str(req)]
+            else: cmd = [str(py), "-m", "pip", "install", "."]
+            if not _run_setup_command(cmd, pdir, logs, "python-install"):
+                return False, "Python dependency installation failed; check logs and manifest"
+            marker.write_text(digest)
+
+    # Node.js
+    package = pdir / "package.json"
+    if package.is_file():
+        if not shutil.which("npm"):
+            logs.append("[node-error] npm is unavailable in this host image")
+            return False, "Node.js/npm is unavailable; redeploy with Node.js enabled"
+        digest = hashlib.sha256(package.read_bytes()).hexdigest()
+        marker = pdir / "node_modules" / ".bijoy-package.sha256"
+        if not marker.exists() or marker.read_text(errors="ignore").strip() != digest:
+            if not _manifest_install(["npm", "install"], pdir, logs, "npm-install"):
+                return False, "Node dependencies failed; check package.json and logs"
+            marker.parent.mkdir(exist_ok=True)
+            marker.write_text(digest)
+
+    # PHP / Composer
+    composer = pdir / "composer.json"
+    if composer.is_file():
+        if not shutil.which("composer"):
+            logs.append("[php-error] composer is not installed in this host image")
+            return False, "Composer is unavailable; redeploy with Composer enabled"
+        digest = hashlib.sha256(composer.read_bytes()).hexdigest()
+        marker = pdir / "vendor" / ".bijoy-composer.sha256"
+        if not marker.exists() or marker.read_text(errors="ignore").strip() != digest:
+            if not _manifest_install(["composer", "install", "--no-interaction", "--prefer-dist"], pdir, logs, "composer-install"):
+                return False, "Composer dependencies failed; check composer.json and logs"
+            marker.parent.mkdir(exist_ok=True); marker.write_text(digest)
+
+    # Ruby / Bundler
+    gemfile = pdir / "Gemfile"
+    if gemfile.is_file():
+        if not shutil.which("bundle"):
+            logs.append("[ruby-error] Bundler is not installed in this host image")
+            return False, "Bundler is unavailable; redeploy with Ruby/Bundler enabled"
+        digest = hashlib.sha256(gemfile.read_bytes()).hexdigest()
+        marker = pdir / "vendor" / "bundle" / ".bijoy-gemfile.sha256"
+        if not marker.exists() or marker.read_text(errors="ignore").strip() != digest:
+            if not _manifest_install(["bundle", "install", "--path", "vendor/bundle"], pdir, logs, "bundle-install"):
+                return False, "Ruby bundle install failed; check Gemfile and logs"
+            marker.parent.mkdir(parents=True, exist_ok=True); marker.write_text(digest)
+
+    # Go modules
+    gomod = pdir / "go.mod"
+    if gomod.is_file():
+        digest = hashlib.sha256(gomod.read_bytes()).hexdigest()
+        marker = pdir / "go.sum"
+        if not marker.exists() or not marker.is_file():
+            if not _manifest_install(["go", "mod", "download"], pdir, logs, "go-mod-download"):
+                return False, "Go module download failed; check go.mod and logs"
+
+    # Rust / Cargo
+    cargo = pdir / "Cargo.toml"
+    if cargo.is_file():
+        digest = hashlib.sha256(cargo.read_bytes()).hexdigest()
+        marker = pdir / "target" / ".bijoy-cargo.sha256"
+        if not marker.exists() or marker.read_text(errors="ignore").strip() != digest:
+            if not _manifest_install(["cargo", "build"], pdir, logs, "cargo-build"):
+                return False, "Cargo build failed; check Cargo.toml and logs"
+            marker.parent.mkdir(exist_ok=True); marker.write_text(digest)
+    return True, "Dependencies ready"
+
 def start_process(username, project, filename):
     key = process_key(username, project)
     pdir = project_dir(username, project)
-    rel = Path(filename)
-    if rel.is_absolute() or ".." in rel.parts: return False, "Invalid file path"
-    fpath = (pdir / rel).resolve()
-    if pdir.resolve() not in fpath.parents or not fpath.is_file(): return False, "File not found"
+    fpath = resolve_project_file(pdir, filename)
+    if not fpath: return False, "Invalid file path or file not found"
     ext = fpath.suffix.lower()
+    supported = (".py", ".js", ".mjs", ".cjs", ".sh", ".php", ".rb", ".go", ".java", ".c", ".cc", ".cpp", ".rs")
+    if ext not in supported: return False, f"Unsupported entry file: {ext or 'no extension'}"
+    setup_logs = INSTALL_LOGS.setdefault(key, deque(maxlen=1500))
+    ready, message = prepare_project_dependencies(pdir, setup_logs)
+    if not ready: return False, message
     venv = pdir / ".venv"
     py = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     python_bin = str(py) if py.exists() else sys.executable
     if ext == ".py": cmd = [python_bin, "-u", str(fpath)]
     elif ext in (".js", ".mjs", ".cjs"): cmd = ["node", str(fpath)]
     elif ext == ".sh": cmd = ["bash", str(fpath)]
-    else: return False, f"Unsupported entry file: {ext}"
-    # Only restart the same project; other projects keep running.
+    elif ext == ".php": cmd = ["php", str(fpath)]
+    elif ext == ".rb": cmd = ["ruby", str(fpath)]
+    elif ext == ".go": cmd = ["go", "run", str(fpath)]
+    elif ext == ".java": cmd = ["java", str(fpath)]  # Java source-file mode (JDK 11+)
+    elif ext in (".c", ".cc", ".cpp"):
+        compiler = "gcc" if ext == ".c" else "g++"
+        binary = pdir / (".bijoy-runner" + (".exe" if os.name == "nt" else ""))
+        compile_cmd = [compiler, str(fpath), "-O2", "-o", str(binary)]
+        if not _run_setup_command(compile_cmd, pdir, setup_logs, "compile", timeout=600):
+            return False, "Compilation failed; check install logs"
+        cmd = [str(binary)]
+    else:  # Rust source: prefer Cargo project, otherwise rustc single-file compile.
+        if (pdir / "Cargo.toml").is_file(): cmd = ["cargo", "run"]
+        else:
+            binary = pdir / (".bijoy-rust" + (".exe" if os.name == "nt" else ""))
+            if not _run_setup_command(["rustc", str(fpath), "-O", "-o", str(binary)], pdir, setup_logs, "rust-compile", timeout=600):
+                return False, "Rust compilation failed; check install logs"
+            cmd = [str(binary)]
     stop_process(username, project)
-    logs = deque(maxlen=2000)
+    logs = deque(maxlen=2500)
     try:
         proc = subprocess.Popen(cmd, cwd=str(pdir), stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, bufsize=0, start_new_session=True)
-    except FileNotFoundError as e: return False, f"Runtime not installed: {e}"
+    except FileNotFoundError as e: return False, f"Runtime/compiler unavailable: {e}"
     except Exception as e: return False, f"Could not start: {e}"
-    with _lock: PROCS[key] = {"proc":proc, "logs":logs, "file":str(rel), "started":time.time()}
+    with _lock: PROCS[key] = {"proc":proc, "logs":logs, "file":str(Path(filename)), "started":time.time()}
     threading.Thread(target=_reader, args=(key,proc,logs), daemon=True).start()
     logs.append(f"[start] project={project} command={' '.join(cmd)}")
     return True, "Project started"
@@ -152,36 +288,41 @@ def get_logs(username, project):
     return list(info["logs"]) if info else []
 
 def install_project(username, project, command):
-    # Deliberately accept only package-manager install forms; no shell execution.
+    """Run a supported ecosystem package manager inside this project only."""
     try: parts = __import__("shlex").split(command)
     except ValueError: return False, "Invalid command syntax"
-    if len(parts) < 3 or parts[1] != "install" or parts[0] not in ("pip","pip3","npm"):
-        return False, "Use: pip install PACKAGE or npm install PACKAGE"
-    if any(x in command for x in (";", "&&", "||", "`", "$(", ">", "<")):
+    if not parts: return False, "Enter a package install command"
+    if any(x in command for x in (";", "&&", "||", "`", "$(", ">", "<", "\n", "\r")):
         return False, "Shell operators are not allowed"
+    manager = parts[0].lower()
     pdir = project_dir(username, project)
-    logs = INSTALL_LOGS.setdefault(process_key(username,project), deque(maxlen=1000))
+    logs = INSTALL_LOGS.setdefault(process_key(username,project), deque(maxlen=1500))
+    if manager in ("pip", "pip3") and len(parts) >= 3 and parts[1] == "install":
+        venv = pdir / ".venv"; py = venv / ("Scripts/python.exe" if os.name=="nt" else "bin/python")
+        cmd = [sys.executable, "-m", "venv", str(venv)] if not py.exists() else None
+        final = [str(py), "-m", "pip", "install"] + parts[2:]
+        commands = ([cmd] if cmd else []) + [final]
+    elif manager == "npm" and len(parts) >= 3 and parts[1] == "install":
+        commands = [["npm", "install"] + parts[2:]]
+    elif manager == "composer" and len(parts) >= 3 and parts[1] in ("require", "install"):
+        commands = [["composer"] + parts[1:]]
+    elif manager == "bundle" and len(parts) >= 2 and parts[1] in ("install", "add"):
+        commands = [["bundle"] + parts[1:]]
+    elif manager == "go" and len(parts) >= 3 and parts[1:3] == ["get", parts[2]]:
+        commands = [["go", "get"] + parts[2:]]
+    elif manager == "cargo" and len(parts) >= 3 and parts[1] == "add":
+        commands = [["cargo", "add"] + parts[2:]]
+    else:
+        return False, "Supported: pip install PACKAGE, npm install PACKAGE, composer require VENDOR/PACKAGE, bundle add GEM, go get MODULE, cargo add CRATE. OS packages must be added at build time."
     logs.append("[install] " + command)
     def worker():
-        try:
-            if parts[0] in ("pip","pip3"):
-                venv = pdir / ".venv"
-                if not (venv / ("Scripts/python.exe" if os.name=="nt" else "bin/python")).exists():
-                    cp = subprocess.run([sys.executable,"-m","venv",str(venv)],capture_output=True,text=True,timeout=180)
-                    if cp.returncode:
-                        logs.append("[venv-error] "+(cp.stderr or cp.stdout)[-4000:]); return
-                py = venv / ("Scripts/python.exe" if os.name=="nt" else "bin/python")
-                cmd = [str(py),"-m","pip","install"] + parts[2:]
-            else:
-                if not shutil.which("npm"): logs.append("[install-error] npm runtime unavailable"); return
-                cmd = ["npm","install"] + parts[2:]
-            cp = subprocess.Popen(cmd,cwd=str(pdir),stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
-            for line in iter(cp.stdout.readline,b""):
-                logs.append(line.decode("utf-8","replace").rstrip())
-            cp.wait(); logs.append(f"[install] finished with code {cp.returncode}")
-        except Exception as e: logs.append(f"[install-error] {e}")
+        for cmd in commands:
+            if not _run_setup_command(cmd, pdir, logs, "package-install", timeout=1800):
+                logs.append("[install-error] Package installation failed; see logs")
+                return
+        logs.append("[install] finished successfully")
     threading.Thread(target=worker,daemon=True).start()
-    return True,"Installing in this project"
+    return True,"Package installation started in this project"
 
 def safe_extract_zip(file_storage, destination):
     # Reject path traversal, symlinks and zip bombs by enforcing expanded size.
@@ -363,6 +504,31 @@ def project_upload(project):
         finally:
             shutil.rmtree(stage,ignore_errors=True)
     return redirect(url_for("project_page",project=project))
+
+@app.route("/project/<project>/edit", methods=["GET", "POST"])
+@require_user
+def project_edit_file(project):
+    pdir = project_dir(current_user(), project)
+    filename = request.args.get("file", "") if request.method == "GET" else request.form.get("file", "")
+    target = resolve_project_file(pdir, filename)
+    if not target or ".venv" in target.parts or "node_modules" in target.parts:
+        abort(404)
+    if target.stat().st_size > 5 * 1024 * 1024:
+        return "This file is larger than the 5 MB browser-editor limit. Edit it locally and upload again.", 413
+    try:
+        content = target.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return "This file is binary or not UTF-8 text and cannot be edited in the browser.", 415
+    saved = False
+    if request.method == "POST":
+        content = request.form.get("content", "")
+        if len(content.encode("utf-8")) > 5 * 1024 * 1024:
+            return "File exceeds the 5 MB editor limit.", 413
+        target.write_text(content, encoding="utf-8")
+        saved = True
+    return render_template("editor.html", project=safe_name(project),
+                           filename=Path(filename).as_posix(), content=content, saved=saved)
+
 @app.route("/project/<project>/delete-file",methods=["POST"])
 @require_user
 def project_delete_file(project):

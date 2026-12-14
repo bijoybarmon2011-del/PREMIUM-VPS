@@ -17,16 +17,17 @@
       <input type="file" name="files" multiple required>
       <button class="btn btn-primary">Upload / Extract ZIP</button>
     </form>
-    <p class="muted">Upload a ZIP archive or multiple files. ZIP contents are extracted into this project.</p>
+    <p class="muted">Upload a ZIP archive or multiple files. ZIP contents are extracted into this project. Text files can be edited in the browser (up to 5 MB).</p>
   </div>
   <div class="card">
-    <h2>📁 Project Files</h2>
+    <h2>📁 Project Files — Edit / Run</h2>
     {% if not files %}<p class="muted">No files uploaded yet.</p>{% endif %}
     {% for f in files %}
     <div class="row" style="justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)">
       <span>📄 {{f}}</span>
       <span class="row">
-        {% if f.endswith('.py') or f.endswith('.js') or f.endswith('.mjs') or f.endswith('.cjs') or f.endswith('.sh') %}
+        <a class="btn btn-ghost btn-sm" href="/project/{{project}}/edit?file={{f|urlencode}}">✏️ Edit</a>
+        {% if f.endswith('.py') or f.endswith('.js') or f.endswith('.mjs') or f.endswith('.cjs') or f.endswith('.sh') or f.endswith('.php') or f.endswith('.rb') or f.endswith('.go') or f.endswith('.java') or f.endswith('.c') or f.endswith('.cc') or f.endswith('.cpp') or f.endswith('.rs') %}
         <button class="btn btn-ok btn-sm" onclick='startFile({{f|tojson}})'>▶ Start</button>
         {% endif %}
         <form method="post" action="/project/{{project}}/delete-file" class="inline" onsubmit="return confirm('Delete this file?')">
@@ -38,12 +39,12 @@
     {% endfor %}
   </div>
   <div class="card">
-    <h2>📦 Install Packages in This Project</h2>
+    <h2>📦 Universal Package Installer</h2>
     <form class="row" onsubmit="return doInstall(event)">
-      <input id="cmd" placeholder="pip install python-telegram-bot" required>
+      <input id="cmd" placeholder="pip install python-telegram-bot  |  npm install telegraf" required>
       <button class="btn btn-primary">Install</button>
     </form>
-    <p class="muted">Python packages are installed into this project's private .venv. Node packages are local to this project.</p>
+    <p class="muted">Supported installers: pip, npm, Composer, Bundler, Go modules and Cargo. Add dependencies to requirements.txt, package.json, composer.json, Gemfile, go.mod or Cargo.toml for automatic setup on Start. OS-level packages must be added to nixpacks.toml and require a redeploy.</p>
     <pre id="installLogs" style="height:130px;overflow:auto;white-space:pre-wrap"></pre>
   </div>
   <div class="card">

@@ -1,8 +1,14 @@
+# BIJOY VPS runtime toolchain. These are build-time image packages, not per-user apt installs.
 [phases.setup]
-nixPkgs = ["python311", "uv", "gcc"]
+nixPkgs = [
+  "python311", "nodejs_20", "php", "composer",
+  "ruby", "bundler", "go", "jdk21",
+  "rustc", "cargo", "gcc", "gnumake", "pkg-config",
+  "openssl", "zlib", "libffi"
+]
 
 [phases.install]
-cmds = [
-  "uv venv --python 3.11 /app/.venv",
-  "uv pip install --python /app/.venv/bin/python -r requirements.txt"
-]
+cmds = ["pip install -r requirements.txt"]
+
+[start]
+cmd = "gunicorn -w 1 --threads 8 -b 0.0.0.0:$PORT app:app"
